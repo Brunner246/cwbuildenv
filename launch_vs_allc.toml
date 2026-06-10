@@ -6,9 +6,14 @@
 default_vs       = "2026"
 default_cadlib   = "33.0"
 default_solution = "allc"   # "allc" (auto-derived) or a key from [solutions]
+default_ide      = "vs"     # "vs" (devenv.exe) or "rider" (rider64.exe)
 
 cadlib_root = 'D:\source\cadlib'
 cadwork_dir = 'D:\cadwork.dir'
+
+# JetBrains Rider executable. Required only when launching with --ide rider; the
+# selected VS install still supplies the MSBuild/VC toolchain Rider builds with.
+rider_exe = 'C:\Users\MichaelBrunner\AppData\Local\Programs\Rider\bin\rider64.exe'
 
 # Version-independent PATH entries (the Qt bin dir is prepended per cadlib version).
 path_prepend = [

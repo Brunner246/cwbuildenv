@@ -14,7 +14,12 @@ Usage:
     launch_vs_allc.py --vs 2022 --cadlib 32.0
     launch_vs_allc.py --cadlib 34.0 --dry-run
     launch_vs_allc.py --solution mytool           # a custom solution from the config
+    launch_vs_allc.py --ide rider                 # open in Rider instead of Visual Studio
     launch_vs_allc.py --config D:\path\other.toml
+
+The --ide choice only swaps the editor that gets launched; the build
+environment (cadlib version env + the selected VS toolchain) is always set up,
+because Rider builds through that same MSBuild/VC toolchain.
 """
 
 from __future__ import annotations
@@ -30,7 +35,9 @@ import tomllib
 
 ENV_CONFIG_VAR = "LAUNCH_VS_ALLC_CONFIG"
 DEFAULT_CONFIG_NAME = "launch_vs_allc.toml"
-ALLC_SOLUTION = "allc"  
+ALLC_SOLUTION = "allc"
+IDE_VS = "vs"
+IDE_RIDER = "rider"
 
 
 class ConfigError(Exception):
@@ -185,17 +192,15 @@ class Solution:
 
 @dataclass(frozen=True)
 class LaunchPlan:
-    """Everything needed to launch (or describe) one VS session."""
+    """Everything needed to launch (or describe) one IDE session."""
 
+    ide: str  # IDE_VS or IDE_RIDER
+    launcher: Path  # the editor executable to run (devenv.exe / rider64.exe)
     visual_studio: VisualStudio
     cadlib: CadlibBuild
     solution: Solution
     process_env: dict[str, str]  # full environment handed to the child process
     managed_env: dict[str, str]  # only the variables we set (for --dry-run)
-
-    @property
-    def devenv(self) -> Path:
-        return self.visual_studio.devenv
 
 
 @dataclass(frozen=True)
@@ -208,6 +213,8 @@ class Config:
     default_vs: str | None
     default_cadlib: str | None
     default_solution: str
+    default_ide: str
+    rider_exe: Path | None  # rider64.exe; None when not configured
     const_env: dict[str, str]  # version-independent env + author identity
     path_prepend: list[str]
     tool_paths: list[str]
@@ -222,6 +229,7 @@ class Config:
         for key in ("vs", "cadlib", "cadlib_root", "cadwork_dir"):
             if key not in raw:
                 raise ConfigError(f"Config {path} is missing required key '{key}'.")
+        rider_raw = raw.get("rider_exe")
         return cls(
             path=path,
             cadlib_root=Path(raw["cadlib_root"]),
@@ -229,6 +237,8 @@ class Config:
             default_vs=raw.get("default_vs"),
             default_cadlib=raw.get("default_cadlib"),
             default_solution=raw.get("default_solution", ALLC_SOLUTION),
+            default_ide=raw.get("default_ide", IDE_VS),
+            rider_exe=Path(rider_raw) if rider_raw else None,
             const_env={**raw.get("env", {}), **raw.get("author", {})},
             path_prepend=list(raw.get("path_prepend", [])),
             tool_paths=list(raw.get("tool_paths", [])),
@@ -250,6 +260,19 @@ class Config:
         return CadlibBuild.from_config(
             key, self._cadlib_profiles[key], self.cadlib_root, self.cadwork_dir
         )
+
+    def launcher(self, ide: str | None, vs: VisualStudio) -> tuple[str, Path]:
+        """Resolve which editor to launch. Returns (ide_label, executable)."""
+        chosen = ide or self.default_ide
+        if chosen == IDE_VS:
+            return IDE_VS, vs.devenv
+        if chosen == IDE_RIDER:
+            if self.rider_exe is None:
+                raise ConfigError(
+                    "Rider requested but 'rider_exe' is not set in the config."
+                )
+            return IDE_RIDER, self.rider_exe
+        raise ConfigError(f"Unknown IDE '{chosen}'. Configured: {IDE_VS}, {IDE_RIDER}")
 
     def solution(self, name: str | None, cadlib: CadlibBuild) -> Solution:
         # The Allc solution is always available; custom entries sit next to it.
@@ -277,11 +300,16 @@ def resolve_config_path(cli_config: str | None) -> Path:
 
 
 def build_launch_plan(
-    cfg: Config, vs_key: str | None, cadlib_key: str | None, solution_name: str | None
+    cfg: Config,
+    vs_key: str | None,
+    cadlib_key: str | None,
+    solution_name: str | None,
+    ide: str | None,
 ) -> LaunchPlan:
     vs = cfg.visual_studio(vs_key)
     cadlib = cfg.cadlib(cadlib_key)
     solution = cfg.solution(solution_name, cadlib)
+    ide_label, launcher = cfg.launcher(ide, vs)
 
     # Later layers win: const < cadwork version env < VS toolchain.
     managed: dict[str, str] = {}
@@ -306,6 +334,8 @@ def build_launch_plan(
     managed["PATH"] = path_value
 
     return LaunchPlan(
+        ide=ide_label,
+        launcher=launcher,
         visual_studio=vs,
         cadlib=cadlib,
         solution=solution,
@@ -332,6 +362,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--solution", metavar="NAME",
         help=f"solution to open: '{ALLC_SOLUTION}' (auto-derived) or a custom "
         "name from the [solutions] config table",
+    )
+    parser.add_argument(
+        "--ide", choices=[IDE_VS, IDE_RIDER],
+        help=f"editor to launch: '{IDE_VS}' (devenv.exe) or '{IDE_RIDER}' "
+        f"(rider64.exe); default comes from the config (default_ide)",
     )
     parser.add_argument("--config", help="path to the TOML config file")
     parser.add_argument(
@@ -368,6 +403,7 @@ def main() -> int:
             args.vs or cfg.default_vs,
             args.cadlib or cfg.default_cadlib,
             args.solution,
+            args.ide,
         )
     except ConfigError as exc:
         print(str(exc), file=sys.stderr)
@@ -377,27 +413,27 @@ def main() -> int:
 
     if args.dry_run:
         print(f"config  : {config_path}")
-        print(f"VS{vs.key} + cadlib {cadlib.version} + solution {solution.name}")
-        print(f"  devenv  : {plan.devenv}  ({'found' if plan.devenv.is_file() else 'MISSING'})")
+        print(f"{plan.ide} + VS{vs.key} toolchain + cadlib {cadlib.version} + solution {solution.name}")
+        print(f"  launcher: {plan.launcher}  ({'found' if plan.launcher.is_file() else 'MISSING'})")
         print(f"  solution: {solution.path}  ({'found' if solution.path.is_file() else 'MISSING'})")
         print("  environment:")
         for key in sorted(plan.managed_env):
             print(f"    {key}={plan.managed_env[key]}")
         return 0
 
-    if not plan.devenv.is_file():
-        print(f"devenv.exe not found for VS{vs.key}: {plan.devenv}", file=sys.stderr)
+    if not plan.launcher.is_file():
+        print(f"{plan.ide} executable not found: {plan.launcher}", file=sys.stderr)
         return 1
     if not solution.path.is_file():
         print(f"Solution not found: {solution.path}", file=sys.stderr)
         return 1
 
     print(
-        f"[{config_path.name}] Launching VS{vs.key} + cadlib {cadlib.version} "
-        f"-> {solution.path.name}"
+        f"[{config_path.name}] Launching {plan.ide} (VS{vs.key} toolchain) "
+        f"+ cadlib {cadlib.version} -> {solution.path.name}"
     )
     subprocess.Popen(
-        [str(plan.devenv), str(solution.path)],
+        [str(plan.launcher), str(solution.path)],
         env=plan.process_env,
         cwd=str(solution.path.parent),
         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
