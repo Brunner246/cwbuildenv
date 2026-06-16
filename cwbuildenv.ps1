@@ -1,5 +1,5 @@
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$pythonScript = Join-Path $scriptDir 'launch_vs_allc.py'
+$pythonScript = Join-Path $scriptDir 'cwbuildenv.py'
 
 & python $pythonScript @args
 $exitCode = $LASTEXITCODE

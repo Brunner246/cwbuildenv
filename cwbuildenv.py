@@ -1,25 +1,34 @@
 #!/usr/bin/env python3
-r"""Launch Visual Studio with a cadwork Allc build environment.
+r"""Launch an IDE with a cadwork cadlib (Allc) build environment.
 
-All settings live in a TOML config file. The config is located relative to THIS
-script (not the current directory), so the launcher works from anywhere.
+Opens Visual Studio, Rider, or VS Code with every environment variable a cadlib
+build expects already set. All settings live in a TOML config file, located
+relative to THIS script (not the current directory), so the launcher works from
+anywhere.
 
 Config lookup order:
   1. --config PATH
-  2. %LAUNCH_VS_ALLC_CONFIG%
-  3. launch_vs_allc.toml next to this script
+  2. %CWBUILDENV_CONFIG%
+  3. cwbuildenv.toml next to this script
 
 Usage:
-    launch_vs_allc.py                              # defaults from the config file
-    launch_vs_allc.py --vs 2022 --cadlib 32.0
-    launch_vs_allc.py --cadlib 34.0 --dry-run
-    launch_vs_allc.py --solution mytool           # a custom solution from the config
-    launch_vs_allc.py --ide rider                 # open in Rider instead of Visual Studio
-    launch_vs_allc.py --config D:\path\other.toml
+    cwbuildenv.py                              # defaults from the config file
+    cwbuildenv.py --vs 2022 --cadlib 32.0
+    cwbuildenv.py --cadlib 34.0 --dry-run
+    cwbuildenv.py --solution mytool            # a custom solution from the config
+    cwbuildenv.py --ide rider                  # open in Rider instead of Visual Studio
+    cwbuildenv.py --ide code                   # open in VS Code (Developer PowerShell)
+    cwbuildenv.py --config D:\path\other.toml
 
 The --ide choice only swaps the editor that gets launched; the build
 environment (cadlib version env + the selected VS toolchain) is always set up,
 because Rider builds through that same MSBuild/VC toolchain.
+
+For --ide code the launcher goes one step further: it runs the selected VS
+install's VsDevCmd.bat and hands the captured *full developer environment* to
+VS Code, so every integrated terminal is a Developer PowerShell with msbuild,
+cl, INCLUDE and LIB already set up. (This only takes effect when no VS Code
+instance is already running -- VS Code reuses an existing process and its env.)
 """
 
 from __future__ import annotations
@@ -33,11 +42,12 @@ from dataclasses import dataclass
 from pathlib import Path
 import tomllib 
 
-ENV_CONFIG_VAR = "LAUNCH_VS_ALLC_CONFIG"
-DEFAULT_CONFIG_NAME = "launch_vs_allc.toml"
+ENV_CONFIG_VAR = "CWBUILDENV_CONFIG"
+DEFAULT_CONFIG_NAME = "cwbuildenv.toml"
 ALLC_SOLUTION = "allc"
 IDE_VS = "vs"
 IDE_RIDER = "rider"
+IDE_CODE = "code"
 
 
 class ConfigError(Exception):
@@ -101,6 +111,10 @@ class VisualStudio:
     @property
     def devenv(self) -> Path:
         return self.root / "Common7" / "IDE" / "devenv.exe"
+
+    @property
+    def vsdevcmd(self) -> Path:
+        return self.root / "Common7" / "Tools" / "VsDevCmd.bat"
 
     def toolchain_env(self) -> dict[str, str]:
         vc_targets = self.root / "MSBuild" / "Microsoft" / "VC" / self.vctargets_folder
@@ -199,6 +213,7 @@ class LaunchPlan:
     visual_studio: VisualStudio
     cadlib: CadlibBuild
     solution: Solution
+    open_target: Path  # what the editor is told to open (the .sln, or a folder)
     process_env: dict[str, str]  # full environment handed to the child process
     managed_env: dict[str, str]  # only the variables we set (for --dry-run)
 
@@ -208,6 +223,7 @@ class Config:
     """Parsed TOML config plus the accessors used to build a LaunchPlan."""
 
     path: Path
+    local_path: Path | None  # the .local.toml overlay, if one was merged in
     cadlib_root: Path
     cadwork_dir: Path
     default_vs: str | None
@@ -215,6 +231,8 @@ class Config:
     default_solution: str
     default_ide: str
     rider_exe: Path | None  # rider64.exe; None when not configured
+    code_exe: Path | None  # Code.exe; None when not configured
+    code_open: Path | None  # folder/.code-workspace VS Code opens; None -> sln folder
     const_env: dict[str, str]  # version-independent env + author identity
     path_prepend: list[str]
     tool_paths: list[str]
@@ -224,14 +242,30 @@ class Config:
 
     @classmethod
     def load(cls, path: Path) -> "Config":
-        with path.open("rb") as fh:
-            raw = tomllib.load(fh)
+        # The committed base file holds the generic structure; an optional
+        # gitignored sibling (cwbuildenv.local.toml) supplies machine-specific
+        # paths and deep-merges on top, so commits never clobber a user's setup.
+        raw = _read_toml(path)
+        local_path = local_config_path(path)
+        local_used = local_path.is_file()
+        if local_used:
+            raw = _deep_merge(raw, _read_toml(local_path))
         for key in ("vs", "cadlib", "cadlib_root", "cadwork_dir"):
             if key not in raw:
-                raise ConfigError(f"Config {path} is missing required key '{key}'.")
+                hint = (
+                    "" if local_used
+                    else f" Machine-specific keys usually live in {local_path.name} "
+                    "(create it next to the base config)."
+                )
+                raise ConfigError(
+                    f"Config {path} is missing required key '{key}'.{hint}"
+                )
         rider_raw = raw.get("rider_exe")
+        code_raw = raw.get("code_exe")
+        code_open_raw = raw.get("code_open")
         return cls(
             path=path,
+            local_path=local_path if local_used else None,
             cadlib_root=Path(raw["cadlib_root"]),
             cadwork_dir=Path(raw["cadwork_dir"]),
             default_vs=raw.get("default_vs"),
@@ -239,6 +273,8 @@ class Config:
             default_solution=raw.get("default_solution", ALLC_SOLUTION),
             default_ide=raw.get("default_ide", IDE_VS),
             rider_exe=Path(rider_raw) if rider_raw else None,
+            code_exe=Path(code_raw) if code_raw else None,
+            code_open=Path(code_open_raw) if code_open_raw else None,
             const_env={**raw.get("env", {}), **raw.get("author", {})},
             path_prepend=list(raw.get("path_prepend", [])),
             tool_paths=list(raw.get("tool_paths", [])),
@@ -272,7 +308,15 @@ class Config:
                     "Rider requested but 'rider_exe' is not set in the config."
                 )
             return IDE_RIDER, self.rider_exe
-        raise ConfigError(f"Unknown IDE '{chosen}'. Configured: {IDE_VS}, {IDE_RIDER}")
+        if chosen == IDE_CODE:
+            if self.code_exe is None:
+                raise ConfigError(
+                    "VS Code requested but 'code_exe' is not set in the config."
+                )
+            return IDE_CODE, self.code_exe
+        raise ConfigError(
+            f"Unknown IDE '{chosen}'. Configured: {IDE_VS}, {IDE_RIDER}, {IDE_CODE}"
+        )
 
     def solution(self, name: str | None, cadlib: CadlibBuild) -> Solution:
         # The Allc solution is always available; custom entries sit next to it.
@@ -288,6 +332,44 @@ class Config:
 # --- Plan construction -------------------------------------------------------
 
 
+def capture_dev_env(vs: VisualStudio) -> dict[str, str]:
+    """Run VsDevCmd.bat and capture the full Developer Command Prompt environment.
+
+    The returned dict supersets os.environ with everything a developer shell sets
+    up -- msbuild and cl on PATH, INCLUDE, LIB, etc. Handed to VS Code as its base
+    environment, it makes every integrated terminal a Developer PowerShell.
+    """
+    devcmd = vs.vsdevcmd
+    if not devcmd.is_file():
+        raise ConfigError(f"VsDevCmd.bat not found for VS{vs.key}: {devcmd}")
+    # Use a single '&' (not '&&') so `set` always runs and we capture the env even
+    # though VsDevCmd can exit non-zero on harmless noise (e.g. a vswhere fallback).
+    # Success is judged by the env it produced, not by its exit code. The noise
+    # lands on stderr; stdout is the clean `set` dump.
+    #
+    # shell=True (a plain string, not an argv list) is deliberate: the command mixes
+    # a quoted path, '&' and 'set', and argv-list quoting (list2cmdline) would
+    # backslash-escape the inner quotes and hand cmd a mangled command line. As a
+    # string, cmd /c strips the outer quotes and runs it verbatim.
+    command = f'call "{devcmd}" -arch=amd64 -host_arch=amd64 -no_logo & set'
+    completed = subprocess.run(command, capture_output=True, shell=True)
+    # cmd's `set` output is in the console codepage, not UTF-8.
+    text = completed.stdout.decode("mbcs", errors="replace")
+    env: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key:
+            env[key] = value
+    # A real Developer environment always exports the VC tools dir; its absence
+    # means VsDevCmd never set things up, so refuse rather than launch half-armed.
+    if "VCToolsInstallDir" not in env:
+        raise ConfigError(
+            f"VsDevCmd.bat for VS{vs.key} did not produce a developer environment "
+            f"(no VCToolsInstallDir): {devcmd}"
+        )
+    return env
+
+
 def resolve_config_path(cli_config: str | None) -> Path:
     """Find the config file independently of the current working directory."""
     if cli_config:
@@ -297,6 +379,33 @@ def resolve_config_path(cli_config: str | None) -> Path:
         return Path(env_value).expanduser()
     # Next to this script -> found no matter where the launcher is invoked from.
     return Path(__file__).resolve().parent / DEFAULT_CONFIG_NAME
+
+
+def local_config_path(base: Path) -> Path:
+    """The per-user overlay that sits beside the base: foo.toml -> foo.local.toml."""
+    return base.with_name(f"{base.stem}.local{base.suffix}")
+
+
+def _read_toml(path: Path) -> dict:
+    with path.open("rb") as fh:
+        return tomllib.load(fh)
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    """Recursively overlay `override` onto `base`; `override` wins on conflict.
+
+    Tables (dicts) merge key-by-key at every depth, so a [vs."2026"] in the
+    local file can add just `root` while the base keeps `version` and
+    `vctargets_folder`. Scalars and arrays replace wholesale.
+    """
+    result = dict(base)
+    for key, value in override.items():
+        existing = result.get(key)
+        if isinstance(existing, dict) and isinstance(value, dict):
+            result[key] = _deep_merge(existing, value)
+        else:
+            result[key] = value
+    return result
 
 
 def build_launch_plan(
@@ -318,12 +427,15 @@ def build_launch_plan(
     managed.update(vs.toolchain_env())
     managed = {k: str(v) for k, v in managed.items()}  # env values must be str
 
-    process_env = os.environ.copy()
+    # VS Code gets the full Developer environment as its base, so its integrated
+    # terminals are Developer PowerShells; devenv/Rider bootstrap that themselves.
+    base_env = capture_dev_env(vs) if ide_label == IDE_CODE else dict(os.environ)
+    process_env = dict(base_env)
     process_env.update(managed)
 
-    # Inherited PATH read from the live, case-insensitive os.environ; collapse
-    # any case variants so the child can't end up with both "Path" and "PATH".
-    inherited = os.environ.get("PATH", "")
+    # Inherited PATH read from the base env (case-insensitively); collapse any
+    # case variants so the child can't end up with both "Path" and "PATH".
+    inherited = next((v for k, v in base_env.items() if k.upper() == "PATH"), "")
     for key in [k for k in process_env if k.upper() == "PATH"]:
         del process_env[key]
     parts = [str(cadlib.qt_bin_dir), *cfg.path_prepend, *cfg.tool_paths]
@@ -333,12 +445,20 @@ def build_launch_plan(
     process_env["PATH"] = path_value
     managed["PATH"] = path_value
 
+    # VS Code opens a folder (configurable, else the solution's folder); the
+    # other editors open the .sln itself.
+    if ide_label == IDE_CODE:
+        open_target = cfg.code_open if cfg.code_open else solution.path.parent
+    else:
+        open_target = solution.path
+
     return LaunchPlan(
         ide=ide_label,
         launcher=launcher,
         visual_studio=vs,
         cadlib=cadlib,
         solution=solution,
+        open_target=open_target,
         process_env=process_env,
         managed_env=managed,
     )
@@ -349,8 +469,9 @@ def build_launch_plan(
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="launch_vs_allc.py",
-        description="Launch Visual Studio with a cadwork Allc build environment "
+        prog="cwbuildenv.py",
+        description="Launch an IDE (Visual Studio, Rider, or VS Code) with a "
+        "cadwork cadlib (Allc) build environment "
         "(all settings come from a TOML config file).",
     )
     parser.add_argument("--vs", help="Visual Studio key from the config (e.g. 2022, 2026)")
@@ -364,9 +485,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "name from the [solutions] config table",
     )
     parser.add_argument(
-        "--ide", choices=[IDE_VS, IDE_RIDER],
-        help=f"editor to launch: '{IDE_VS}' (devenv.exe) or '{IDE_RIDER}' "
-        f"(rider64.exe); default comes from the config (default_ide)",
+        "--ide", choices=[IDE_VS, IDE_RIDER, IDE_CODE],
+        help=f"editor to launch: '{IDE_VS}' (devenv.exe), '{IDE_RIDER}' "
+        f"(rider64.exe), or '{IDE_CODE}' (VS Code, Developer PowerShell); "
+        f"default comes from the config (default_ide)",
     )
     parser.add_argument("--config", help="path to the TOML config file")
     parser.add_argument(
@@ -413,9 +535,15 @@ def main() -> int:
 
     if args.dry_run:
         print(f"config  : {config_path}")
+        print(f"local   : {cfg.local_path if cfg.local_path else '(none — base only)'}")
         print(f"{plan.ide} + VS{vs.key} toolchain + cadlib {cadlib.version} + solution {solution.name}")
         print(f"  launcher: {plan.launcher}  ({'found' if plan.launcher.is_file() else 'MISSING'})")
         print(f"  solution: {solution.path}  ({'found' if solution.path.is_file() else 'MISSING'})")
+        print(f"  open    : {plan.open_target}  ({'found' if plan.open_target.exists() else 'MISSING'})")
+        if plan.ide == IDE_CODE:
+            vct = plan.process_env.get("VCToolsInstallDir", "?")
+            print(f"  dev env : full VsDevCmd developer environment injected as base "
+                  f"(VCToolsInstallDir={vct}; msbuild/cl on PATH below)")
         print("  environment:")
         for key in sorted(plan.managed_env):
             print(f"    {key}={plan.managed_env[key]}")
@@ -424,18 +552,19 @@ def main() -> int:
     if not plan.launcher.is_file():
         print(f"{plan.ide} executable not found: {plan.launcher}", file=sys.stderr)
         return 1
-    if not solution.path.is_file():
-        print(f"Solution not found: {solution.path}", file=sys.stderr)
+    if not plan.open_target.exists():
+        print(f"Open target not found: {plan.open_target}", file=sys.stderr)
         return 1
 
+    cwd = plan.open_target if plan.open_target.is_dir() else plan.open_target.parent
     print(
         f"[{config_path.name}] Launching {plan.ide} (VS{vs.key} toolchain) "
-        f"+ cadlib {cadlib.version} -> {solution.path.name}"
+        f"+ cadlib {cadlib.version} -> {plan.open_target.name}"
     )
     subprocess.Popen(
-        [str(plan.launcher), str(solution.path)],
+        [str(plan.launcher), str(plan.open_target)],
         env=plan.process_env,
-        cwd=str(solution.path.parent),
+        cwd=str(cwd),
         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
     )
     return 0

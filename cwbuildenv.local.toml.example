@@ -1,0 +1,40 @@
+# cwbuildenv.local.toml.example — copy to cwbuildenv.local.toml and edit.
+#
+#   cp cwbuildenv.local.toml.example cwbuildenv.local.toml
+#
+# Your copy is gitignored, deep-merged on top of cwbuildenv.toml, and wins on
+# conflict. Put everything machine-specific here. Windows paths use
+# single-quoted TOML *literal* strings (no escaping). Keep top-level keys above
+# the [tables].
+
+# Root of the cadlib source tree, and the cadwork install dir (holds exe_<year>).
+cadlib_root = 'D:\source\cadlib'
+cadwork_dir = 'D:\cadwork.dir'
+
+# JetBrains Rider executable. Required only when launching with --ide rider.
+rider_exe = 'C:\Users\you\AppData\Local\Programs\Rider\bin\rider64.exe'
+
+# VS Code executable. Required only when launching with --ide code.
+code_exe = 'C:\Users\you\AppData\Local\Programs\Microsoft VS Code\Code.exe'
+
+# Optional: what VS Code opens with --ide code -- a folder or a .code-workspace.
+# When unset, VS Code opens the selected solution's folder.
+# code_open = 'D:\source\cadlib'
+
+# Optional: custom solutions, selectable with --solution NAME.
+# [solutions]
+# mytool = 'D:\source\mytool\mytool.sln'
+
+# cadwork author identity (per developer; used at runtime).
+[author]
+CW_AUTHOR_NAME     = "Your Name"
+CW_AUTHOR_INITIALS = "abc"
+CW_AUTHOR_EMAIL    = "you@cadwork.swiss"
+
+# Visual Studio install roots (machine-specific). The base config already
+# supplies each install's version + vctargets_folder; add only where it lives.
+[vs."2022"]
+root = 'C:\Program Files\Microsoft Visual Studio\2022\Professional'
+
+[vs."2026"]
+root = 'C:\Program Files\Microsoft Visual Studio\18\Professional'

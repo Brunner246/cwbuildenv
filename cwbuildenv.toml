@@ -1,4 +1,12 @@
-# launch_vs_allc.toml — configuration for launch_vs_allc.py
+# cwbuildenv.toml — generic base configuration for cwbuildenv.py
+#
+# This file is committed and holds only version-independent / machine-independent
+# settings (defaults, VS version metadata, cadlib version metadata, project env).
+#
+# Machine-specific paths (cadlib_root, cadwork_dir, IDE executables, VS install
+# roots, author identity, custom solutions) go in a gitignored sibling,
+# cwbuildenv.local.toml, which is deep-merged on top of this file and wins.
+# Copy cwbuildenv.local.toml.example to cwbuildenv.local.toml and fill it in.
 #
 # Windows paths use single-quoted TOML *literal* strings so backslashes are
 # taken verbatim (no escaping). Top-level keys must stay above the [tables].
@@ -6,59 +14,39 @@
 default_vs       = "2026"
 default_cadlib   = "33.0"
 default_solution = "allc"   # "allc" (auto-derived) or a key from [solutions]
-default_ide      = "vs"     # "vs" (devenv.exe) or "rider" (rider64.exe)
-
-cadlib_root = 'D:\source\cadlib'
-cadwork_dir = 'D:\cadwork.dir'
-
-# JetBrains Rider executable. Required only when launching with --ide rider; the
-# selected VS install still supplies the MSBuild/VC toolchain Rider builds with.
-rider_exe = 'C:\Users\MichaelBrunner\AppData\Local\Programs\Rider\bin\rider64.exe'
+default_ide      = "vs"     # "vs" (devenv.exe), "rider" (rider64.exe), or "code" (VS Code)
 
 # Version-independent PATH entries (the Qt bin dir is prepended per cadlib version).
 path_prepend = [
     'C:\Windows\System32\WindowsPowerShell\v1.0',
 ]
 
-# Extra tool folders for VS's integrated terminal. Normally already on your
+# Extra tool folders for the integrated terminal. Normally already on your
 # persistent PATH, so this can stay empty. Use folders, not exe files.
 tool_paths = [
     # 'C:\Program Files\Git\cmd',
-    # 'C:\Users\MichaelBrunner\AppData\Roaming\npm',
+    # 'C:\Users\you\AppData\Roaming\npm',
 ]
-
-# Custom solutions, selectable with --solution NAME, alongside the built-in
-# "allc" solution (auto-derived from the chosen cadlib version). Each entry maps
-# a name to a literal .sln path. Use single-quoted TOML literal strings.
-# Keep this table below all top-level keys above (path_prepend, tool_paths, ...).
-[solutions]
-cwapi3d_33 = "D:\\source\\cadlib\\v_33.0\\3d\\CwAPI3D\\CwAPI3D.sln"
 
 # Version-independent environment variables, set verbatim.
 [env]
 CW_PROJECT    = "3d"
 CW_DEBUG_FILE = "debugFile31.3d"   # literal '31' as in the original profile
 
-# cadwork author identity (used at VS runtime).
-[author]
-CW_AUTHOR_NAME     = "Brunner"
-CW_AUTHOR_INITIALS = "mbr"
-CW_AUTHOR_EMAIL    = "brunner@cadwork.swiss"
-
 # --- Visual Studio IDEs ------------------------------------------------------
-# vctargets_folder tracks the IDE version: v170 = VS2022, v180 = VS2026.
+# version + vctargets_folder are fixed per VS release (v170 = VS2022, v180 =
+# VS2026). The install `root` is machine-specific -> add it in cwbuildenv.local.toml.
 [vs."2022"]
-root             = 'C:\Program Files\Microsoft Visual Studio\2022\Professional'
 version          = "17.0"
 vctargets_folder = "v170"
 
 [vs."2026"]
-root             = 'C:\Program Files\Microsoft Visual Studio\18\Professional'
 version          = "18.0"
 vctargets_folder = "v180"
 
 # --- cadlib versions ---------------------------------------------------------
 # exe_year = cadwork program folder (exe_<year>); arch_* = per-version variants.
+# These are the same on every machine, so they live in the committed base.
 [cadlib."32.0"]
 exe_year   = "2025"
 arch_net   = "NT_VC15_64_DLL"
