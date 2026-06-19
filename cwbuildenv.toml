@@ -34,15 +34,15 @@ CW_PROJECT    = "3d"
 CW_DEBUG_FILE = "debugFile31.3d"   # literal '31' as in the original profile
 
 # --- Visual Studio IDEs ------------------------------------------------------
-# version + vctargets_folder are fixed per VS release (v170 = VS2022, v180 =
-# VS2026). The install `root` is machine-specific -> add it in cwbuildenv.local.toml.
+# `version` is fixed per VS release; it's only shown in --dry-run output. The
+# install `root` is machine-specific -> add it in cwbuildenv.local.toml. The
+# launcher does NOT inject any VS toolchain variables (VCTargetsPath etc.) --
+# devenv/Rider resolve the toolchain from the solution themselves.
 [vs."2022"]
-version          = "17.0"
-vctargets_folder = "v170"
+version = "17.0"
 
 [vs."2026"]
-version          = "18.0"
-vctargets_folder = "v180"
+version = "18.0"
 
 # --- cadlib versions ---------------------------------------------------------
 # exe_year = cadwork program folder (exe_<year>); arch_* = per-version variants.

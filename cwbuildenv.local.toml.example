@@ -32,7 +32,7 @@ CW_AUTHOR_INITIALS = "abc"
 CW_AUTHOR_EMAIL    = "you@cadwork.swiss"
 
 # Visual Studio install roots (machine-specific). The base config already
-# supplies each install's version + vctargets_folder; add only where it lives.
+# supplies each install's version; add only where it lives.
 [vs."2022"]
 root = 'C:\Program Files\Microsoft Visual Studio\2022\Professional'
 
