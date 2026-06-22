@@ -129,8 +129,13 @@ class Config:
 
     def solution(self, name: str | None, cadlib: CadlibBuild) -> Solution:
         # The Allc solution is always available; custom entries sit next to it.
+        # Custom paths resolve against the selected cadlib version (relative ->
+        # under v_<version>, absolute -> verbatim), so --cadlib picks the right
+        # tree the same way the derived Allc solution does.
         available = {ALLC_SOLUTION: cadlib.allc_solution}
-        available.update({n: Path(p) for n, p in self.custom_solutions.items()})
+        available.update(
+            {n: cadlib.solution_path(p) for n, p in self.custom_solutions.items()}
+        )
         chosen = name or self.default_solution
         if chosen not in available:
             listing = ", ".join(sorted(available))

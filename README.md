@@ -160,14 +160,20 @@ automatically from the chosen cadlib version
 (`<cadlib_root>\v_<ver>\3d\Allc\Allc<ver>.sln`).
 
 To open something else, add named entries under `[solutions]` — each maps a
-name to a literal `.sln` path — then select one with `--solution NAME` (or make
-it the `default_solution`):
+name to a `.sln` path — then select one with `--solution NAME` (or make it the
+`default_solution`):
 
 ```toml
 [solutions]
-mytool   = 'D:\source\mytool\mytool.sln'
-sandbox  = 'D:\experiments\sandbox\sandbox.sln'
+bim      = '3d\Bim\Bim.sln'              # relative -> follows --cadlib
+mytool   = 'D:\source\mytool\mytool.sln' # absolute -> fixed location
 ```
+
+A **relative** path resolves under the selected cadlib version tree
+(`<cadlib_root>\v_<ver>\...`), so `--cadlib 34.0 --solution bim` opens the `bim`
+solution from the `v_34.0` tree and `--cadlib 33.0` from `v_33.0` — the same way
+`allc` tracks the version. An **absolute** path is used verbatim and stays
+pinned regardless of `--cadlib`.
 
 ```cmd
 cwbuildenv --solution mytool

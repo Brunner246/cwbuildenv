@@ -101,6 +101,22 @@ class CadlibBuild:
         return f"v_{self.version.dotted}"  # v_33.0
 
     @property
+    def version_tree(self) -> Path:
+        # Root of this cadlib version's source tree, e.g. D:\source\cadlib\v_34.0.
+        return self.cadlib_root / self.version_token
+
+    def solution_path(self, raw: str) -> Path:
+        """Resolve a configured custom-solution path against this cadlib version.
+
+        Relative paths resolve under the version tree (cadlib_root/v_<version>),
+        so --cadlib selects the matching tree the same way `allc` does. Absolute
+        paths are used verbatim, for solutions that live outside the tree and
+        should stay pinned regardless of the selected version.
+        """
+        path = Path(raw)
+        return path if path.is_absolute() else self.version_tree / path
+
+    @property
     def exe_dir(self) -> Path:
         return self.cadwork_dir / f"exe_{self.exe_year}"
 
@@ -115,7 +131,7 @@ class CadlibBuild:
     @property
     def allc_solution(self) -> Path:
         short = self.version.underscored  # 33_0 -> Allc33_0.sln
-        return self.cadlib_root / self.version_token / "3d" / "Allc" / f"Allc{short}.sln"
+        return self.version_tree / "3d" / "Allc" / f"Allc{short}.sln"
 
     def env(self) -> dict[str, str]:
         ver = self.version.dotted
