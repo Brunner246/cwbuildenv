@@ -1,5 +1,5 @@
 /.claude
-/__pycache__
+__pycache__/
 
 # Per-user machine-specific config overlay (paths, IDE exes, author identity).
 # The committed base is cwbuildenv.toml; copy the .example to create your own.

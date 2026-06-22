@@ -4,27 +4,54 @@ Launch an IDE (Visual Studio, Rider, or VS Code) with a cadwork **cadlib /
 Allc** build environment.
 
 The launcher sets every environment variable a cadlib build expects
-(`CW_*`, `QTDIR`, `ARCH_*`, the VS toolchain vars, a prepended `PATH`), then
-opens the right `.sln` in your editor of choice — all driven by a single TOML
-config file. Pick a VS version, a cadlib version, a solution, and an editor
-(`--ide vs|rider|code`); the launcher resolves the rest.
+(`CW_*`, `QTDIR`, `ARCH_*`, a prepended `PATH`), then opens the right `.sln` in
+your editor of choice — all driven by a single TOML config file. Pick a VS
+version, a cadlib version, a solution, and an editor (`--ide vs|rider|code`);
+the launcher resolves the rest.
 
-The selected Visual Studio always supplies the MSBuild/VC toolchain, even when
-the editor is Rider or VS Code. For VS Code the launcher additionally runs that
-VS install's `VsDevCmd.bat` and injects the captured **Developer environment**,
-so every VS Code integrated terminal is a Developer PowerShell — `msbuild`,
-`cl`, `INCLUDE` and `LIB` are ready, and `msbuild Allc33_0.sln` just works.
+For **Visual Studio** and **VS Code**, the launcher runs the selected VS install's
+`VsDevCmd.bat` and uses the captured **Developer environment** as the base — so
+`cl`, `msbuild`, `INCLUDE` and `LIB` are all present. devenv needs this because
+Visual Studio's *design-time build* (the one that feeds IntelliSense) shells out
+to `qmake`, which probes for `cl` **on `PATH`**; without it the design-time build
+fails and IntelliSense silently drops the project's include dirs (cadlib headers
+show as not found) even though a real build — which gets `cl` via the toolset, not
+`PATH` — still succeeds. For VS Code the same base makes every integrated terminal
+a Developer PowerShell. **Rider** manages its own toolchain, so it just inherits
+the current environment.
 
-## Files
+The launcher does **not** pin individual VS toolchain variables (`VCTargetsPath`,
+`VSINSTALLDIR`, `VisualStudioVersion`, …): the `.vcxproj` resolves its own
+`PlatformToolset`, and hand-forcing those makes the C++ targets load
+inconsistently. The toolchain arrives wholesale through the captured Developer
+environment instead.
 
-| File                            | Purpose                                                                       |
+## Layout
+
+| Path                            | Purpose                                                                       |
 | ------------------------------- | ----------------------------------------------------------------------------- |
-| `cwbuildenv.py`                 | The launcher.                                                                 |
+| `cwbuildenv/`                   | The launcher package (see [Project structure](#project-structure)).          |
+| `cwbuildenv.py`                 | Thin entry point that forwards to the package (kept so the wrappers and `python cwbuildenv.py` work unchanged). |
 | `cwbuildenv.toml`               | **Committed** base config: defaults + VS/cadlib version metadata + project env. |
 | `cwbuildenv.local.toml`         | **Gitignored** per-user overlay: your machine paths, IDE exes, author identity. |
 | `cwbuildenv.local.toml.example` | Template — copy it to `cwbuildenv.local.toml` and fill in your paths.         |
 | `cwbuildenv.cmd`                | Wrapper so you can call `cwbuildenv` from any directory.                       |
 | `cwbuildenv.ps1`                | PowerShell wrapper with the same behavior as the CMD wrapper.                 |
+
+### Project structure
+
+The logic lives in the `cwbuildenv` package, split into focused modules:
+
+| Module                   | Responsibility                                                          |
+| ------------------------ | ---------------------------------------------------------------------- |
+| `cwbuildenv/constants.py`| Magic strings (config file names, IDE keys).                          |
+| `cwbuildenv/errors.py`   | The `ConfigError` exception.                                          |
+| `cwbuildenv/models.py`   | Domain objects: `Version`, `VisualStudio`, `CadlibBuild`, `Solution`, `LaunchPlan`. |
+| `cwbuildenv/config.py`   | TOML loading + deep-merge of the overlay + the `Config` accessors.    |
+| `cwbuildenv/devenv.py`   | Capturing the `VsDevCmd.bat` developer environment (`--ide code`).    |
+| `cwbuildenv/plan.py`     | Assembling a `LaunchPlan` from a `Config` and the CLI selection.      |
+| `cwbuildenv/cli.py`      | Argument parsing and the `main()` entry point.                        |
+| `cwbuildenv/__main__.py` | Lets you run the tool with `python -m cwbuildenv`.                    |
 
 ## Install
 
@@ -75,7 +102,10 @@ Any option left out falls back to the matching `default_*` key in the config.
 
 `--dry-run` is the fastest way to debug a misconfiguration: it prints the
 resolved `devenv.exe`, the solution path (with a `found` / `MISSING` marker),
-and every environment variable the launcher would set.
+and every environment variable the launcher would set. Each variable whose value
+is a filesystem path (`CW_3RD_PARTY`, `QTDIR`, the implib dirs, …) gets its own
+`found` / `MISSING` marker too, plus a closing summary, so
+a dependency pointing at a non-existent directory is obvious at a glance.
 
 ## Configuration
 
@@ -91,8 +121,8 @@ escaping needed).
 At load time the launcher reads the base, then **deep-merges**
 `cwbuildenv.local.toml` (if present) on top — your values win. The merge is
 recursive, so a `[vs."2026"]` block in the local file can add just `root` while
-the base keeps that install's `version` and `vctargets_folder`. Scalars and
-arrays replace wholesale; tables merge key-by-key at every depth.
+the base keeps that install's `version`. Scalars and arrays replace wholesale;
+tables merge key-by-key at every depth.
 
 Because every personal path lives only in the gitignored overlay, pulling or
 committing changes to the shared base config can never clobber your setup.
@@ -130,14 +160,20 @@ automatically from the chosen cadlib version
 (`<cadlib_root>\v_<ver>\3d\Allc\Allc<ver>.sln`).
 
 To open something else, add named entries under `[solutions]` — each maps a
-name to a literal `.sln` path — then select one with `--solution NAME` (or make
-it the `default_solution`):
+name to a `.sln` path — then select one with `--solution NAME` (or make it the
+`default_solution`):
 
 ```toml
 [solutions]
-mytool   = 'D:\source\mytool\mytool.sln'
-sandbox  = 'D:\experiments\sandbox\sandbox.sln'
+bim      = '3d\Bim\Bim.sln'              # relative -> follows --cadlib
+mytool   = 'D:\source\mytool\mytool.sln' # absolute -> fixed location
 ```
+
+A **relative** path resolves under the selected cadlib version tree
+(`<cadlib_root>\v_<ver>\...`), so `--cadlib 34.0 --solution bim` opens the `bim`
+solution from the `v_34.0` tree and `--cadlib 33.0` from `v_33.0` — the same way
+`allc` tracks the version. An **absolute** path is used verbatim and stays
+pinned regardless of `--cadlib`.
 
 ```cmd
 cwbuildenv --solution mytool
@@ -149,8 +185,10 @@ cwbuildenv --solution mytool
 
 ### Editors (`--ide`)
 
-Three editors are supported; the build environment (cadlib version env + the
-selected VS toolchain) is set up the same way for all of them.
+Three editors are supported; the cadlib build environment (the `CW_*` / `QTDIR` /
+`ARCH_*` vars + a prepended `PATH`) is set up the same way for all of them. VS and
+VS Code additionally get the captured VS Developer environment as their base;
+Rider inherits the plain environment (see the note in the intro).
 
 ```toml
 default_ide = "vs"   # "vs" (devenv.exe), "rider" (rider64.exe), or "code" (VS Code)
@@ -166,9 +204,10 @@ code_exe  = 'C:\Users\you\AppData\Local\Programs\Microsoft VS Code\Code.exe'
 # code_open = 'D:\source\cadlib'
 ```
 
-- **`vs`** opens the `.sln` in `devenv.exe`.
-- **`rider`** opens the `.sln` in Rider, which builds through the same MSBuild/VC
-  toolchain.
+- **`vs`** opens the `.sln` in `devenv.exe`, launched with the VS Developer
+  environment so IntelliSense's design-time build (`qmake` → `cl`) works.
+- **`rider`** opens the `.sln` in Rider, which resolves the MSBuild/VC toolchain
+  itself.
 - **`code`** opens a *folder* in VS Code (the `.sln`'s folder, or `code_open` if
   set). Before launching, the tool runs the selected VS install's `VsDevCmd.bat`
   and hands VS Code the captured **Developer environment**, so any integrated
@@ -198,18 +237,19 @@ CW_AUTHOR_EMAIL    = "brunner@cadwork.swiss"
 
 ### Visual Studio installs
 
-`vctargets_folder` tracks the IDE: `v170` = VS2022, `v180` = VS2026.
+`version` is per VS release and only appears in `--dry-run` output. The launcher
+does **not** inject any VS toolchain variables (`VCTargetsPath`, `VSINSTALLDIR`,
+etc.) — devenv/Rider resolve the toolchain from the solution's own
+`PlatformToolset`, so forcing those from here only breaks project loading.
 
 ```toml
 [vs."2022"]
-root             = 'C:\Program Files\Microsoft Visual Studio\2022\Professional'
-version          = "17.0"
-vctargets_folder = "v170"
+root    = 'C:\Program Files\Microsoft Visual Studio\2022\Professional'
+version = "17.0"
 
 [vs."2026"]
-root             = 'C:\Program Files\Microsoft Visual Studio\18\Professional'
-version          = "18.0"
-vctargets_folder = "v180"
+root    = 'C:\Program Files\Microsoft Visual Studio\18\Professional'
+version = "18.0"
 ```
 
 ### cadlib versions
@@ -250,10 +290,19 @@ The overlay is optional but is where machine-specific paths belong.
 
 ## How it works
 
-`cwbuildenv.py` parses the config into small, named objects
-(`Config`, `VisualStudio`, `CadlibBuild`, `Solution`, `LaunchPlan`), assembles
-the full environment, then starts the chosen editor on its open target as a
-detached process with that environment and the target's folder as the working
-directory. For `--ide code` the base environment is the full Developer
-environment captured from `VsDevCmd.bat` (see `capture_dev_env`), with the
-cadlib/VS layers and the Qt-prepended `PATH` applied on top.
+The `cwbuildenv` package parses the config (`config.py`) into small, named
+objects (`Config`, `VisualStudio`, `CadlibBuild`, `Solution`, `LaunchPlan` in
+`models.py`), assembles the full environment (`plan.py`), then `cli.py` starts
+the chosen editor on its open target as a detached process with that
+environment and the target's folder as the working directory. For `--ide code`
+the base environment is the full Developer environment captured from
+`VsDevCmd.bat` (see `devenv.capture_dev_env`), with the cadlib/VS layers and the
+Qt-prepended `PATH` applied on top.
+
+You can run the launcher three equivalent ways:
+
+```cmd
+cwbuildenv                  :: via the .cmd / .ps1 wrapper on PATH
+python cwbuildenv.py        :: the thin entry-point script
+python -m cwbuildenv        :: the package directly
+```

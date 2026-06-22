@@ -21,9 +21,13 @@ code_exe = 'C:\Users\you\AppData\Local\Programs\Microsoft VS Code\Code.exe'
 # When unset, VS Code opens the selected solution's folder.
 # code_open = 'D:\source\cadlib'
 
-# Optional: custom solutions, selectable with --solution NAME.
+# Optional: custom solutions, selectable with --solution NAME, alongside the
+# built-in "allc" solution. A relative path resolves under the selected cadlib
+# version tree (cadlib_root\v_<version>\...), so --cadlib picks the matching
+# tree just like "allc". An absolute path is used verbatim (pinned to one spot).
 # [solutions]
-# mytool = 'D:\source\mytool\mytool.sln'
+# bim    = '3d\Bim\Bim.sln'              # follows --cadlib (v_33.0, v_34.0, ...)
+# mytool = 'D:\source\mytool\mytool.sln' # fixed location, ignores --cadlib
 
 # cadwork author identity (per developer; used at runtime).
 [author]
@@ -32,7 +36,7 @@ CW_AUTHOR_INITIALS = "abc"
 CW_AUTHOR_EMAIL    = "you@cadwork.swiss"
 
 # Visual Studio install roots (machine-specific). The base config already
-# supplies each install's version + vctargets_folder; add only where it lives.
+# supplies each install's version; add only where it lives.
 [vs."2022"]
 root = 'C:\Program Files\Microsoft Visual Studio\2022\Professional'
 
